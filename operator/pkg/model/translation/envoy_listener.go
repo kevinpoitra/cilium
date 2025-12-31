@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/cilium/cilium/operator/pkg/model"
 	"github.com/cilium/cilium/pkg/envoy"
@@ -326,6 +327,9 @@ func (i *cecTranslator) httpsFilterChains(name string, m *model.Model) ([]*envoy
 
 	var filterChains []*envoy_config_listener.FilterChain
 
+	// Get frontend TLS validation config if configured
+	frontendValidation := m.GetFrontendTLSValidation()
+
 	orderedSecrets := goslices.SortedStableFunc(maps.Keys(tlsToHostnames), func(a, b model.TLSSecret) int {
 		return cmp.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
 	})
@@ -348,7 +352,7 @@ func (i *cecTranslator) httpsFilterChains(name string, m *model.Model) ([]*envoy
 					},
 				},
 			},
-			TransportSocket: toTransportSocket(i.Config.SecretsNamespace, []model.TLSSecret{secret}),
+			TransportSocket: toTransportSocket(i.Config.SecretsNamespace, []model.TLSSecret{secret}, frontendValidation),
 		})
 	}
 
@@ -432,7 +436,7 @@ func tlsPassthroughFilterChains(m *model.Model) []*envoy_config_listener.FilterC
 	return filterChains
 }
 
-func toTransportSocket(ciliumSecretNamespace string, tls []model.TLSSecret) *envoy_config_core_v3.TransportSocket {
+func toTransportSocket(ciliumSecretNamespace string, tls []model.TLSSecret, frontendValidation *model.FrontendTLSValidation) *envoy_config_core_v3.TransportSocket {
 	var tlsSdsConfig []*envoy_extensions_transport_sockets_tls_v3.SdsSecretConfig
 	tlsMap := map[string]struct{}{}
 	for _, t := range tls {
@@ -450,6 +454,26 @@ func toTransportSocket(ciliumSecretNamespace string, tls []model.TLSSecret) *env
 			TlsCertificateSdsSecretConfigs: tlsSdsConfig,
 		},
 	}
+
+	// Add client certificate validation if configured
+	if frontendValidation != nil && len(frontendValidation.CACertificateRefs) > 0 {
+		// Use the first CA certificate reference (Core support requires single CA)
+		caRef := frontendValidation.CACertificateRefs[0]
+		caSecretName := fmt.Sprintf("%s/%s-%s-ca", ciliumSecretNamespace, caRef.Namespace, caRef.Name)
+
+		downStreamContext.CommonTlsContext.ValidationContextType = &envoy_extensions_transport_sockets_tls_v3.CommonTlsContext_ValidationContextSdsSecretConfig{
+			ValidationContextSdsSecretConfig: &envoy_extensions_transport_sockets_tls_v3.SdsSecretConfig{
+				Name: caSecretName,
+			},
+		}
+
+		// Set RequireClientCertificate based on mode
+		// AllowValidOnly (default) = require client cert
+		// AllowInsecureFallback = client cert optional
+		requireClientCert := frontendValidation.Mode != "AllowInsecureFallback"
+		downStreamContext.RequireClientCertificate = &wrapperspb.BoolValue{Value: requireClientCert}
+	}
+
 	downstreamBytes, _ := proto.Marshal(&downStreamContext)
 
 	return &envoy_config_core_v3.TransportSocket{

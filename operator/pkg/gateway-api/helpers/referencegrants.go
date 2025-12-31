@@ -28,6 +28,20 @@ func IsSecretReferenceAllowed(originatingNamespace string, sr gatewayv1.SecretOb
 	return isReferenceAllowed(originatingNamespace, string(sr.Name), sr.Namespace, gvk, corev1.SchemeGroupVersion.WithKind("Secret"), grants)
 }
 
+// IsObjectReferenceAllowed returns true if the object reference (ConfigMap or Secret) is allowed by the reference grant.
+// This is used for caCertificateRefs in frontendValidation which can reference ConfigMaps.
+func IsObjectReferenceAllowed(originatingNamespace string, ref gatewayv1.ObjectReference, gvk schema.GroupVersionKind, grants []gatewayv1beta1.ReferenceGrant) bool {
+	var toGVK schema.GroupVersionKind
+	if ref.Kind == "ConfigMap" {
+		toGVK = corev1.SchemeGroupVersion.WithKind("ConfigMap")
+	} else if ref.Kind == "Secret" {
+		toGVK = corev1.SchemeGroupVersion.WithKind("Secret")
+	} else {
+		return false
+	}
+	return isReferenceAllowed(originatingNamespace, string(ref.Name), ref.Namespace, gvk, toGVK, grants)
+}
+
 func isReferenceAllowed(originatingNamespace, name string, namespace *gatewayv1.Namespace, fromGVK, toGVK schema.GroupVersionKind, grants []gatewayv1beta1.ReferenceGrant) bool {
 	ns := NamespaceDerefOr(namespace, originatingNamespace)
 	if originatingNamespace == ns {

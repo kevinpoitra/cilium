@@ -144,6 +144,10 @@ func (r *gatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{},
 			r.enqueueRequestForTLSSecret(),
 			builder.WithPredicates(predicate.NewPredicateFuncs(r.usedInGateway))).
+		// Watch related CA ConfigMaps used for client certificate validation
+		Watches(&corev1.ConfigMap{},
+			r.enqueueRequestForCAConfigMap(),
+			builder.WithPredicates(predicate.NewPredicateFuncs(r.usedAsCAInGateway))).
 		// Watch related namespace in allowed namespaces
 		Watches(&corev1.Namespace{},
 			r.enqueueRequestForAllowedNamespace()).
@@ -489,6 +493,28 @@ func (r *gatewayReconciler) enqueueRequestForAllowedNamespace() handler.EventHan
 
 func (r *gatewayReconciler) usedInGateway(obj client.Object) bool {
 	return len(getGatewaysForSecret(context.Background(), r.Client, obj, r.logger)) > 0
+}
+
+// enqueueRequestForCAConfigMap returns an event handler for any changes with CA ConfigMaps
+func (r *gatewayReconciler) enqueueRequestForCAConfigMap() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, a client.Object) []reconcile.Request {
+		gateways := getGatewaysForConfigMap(ctx, r.Client, a, r.logger)
+		reqs := make([]reconcile.Request, 0, len(gateways))
+		for _, gw := range gateways {
+			reqs = append(reqs, reconcile.Request{
+				NamespacedName: types.NamespacedName{
+					Namespace: gw.GetNamespace(),
+					Name:      gw.GetName(),
+				},
+			})
+		}
+		return reqs
+	})
+}
+
+// usedAsCAInGateway returns true if the ConfigMap is referenced as CA cert in any Gateway
+func (r *gatewayReconciler) usedAsCAInGateway(obj client.Object) bool {
+	return len(getGatewaysForConfigMap(context.Background(), r.Client, obj, r.logger)) > 0
 }
 
 func (r *gatewayReconciler) enqueueRequestForReferenceGrant() handler.EventHandler {

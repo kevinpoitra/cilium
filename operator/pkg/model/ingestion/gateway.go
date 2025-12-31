@@ -100,12 +100,13 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSPassthroughListen
 					UID:       string(input.Gateway.GetUID()),
 				},
 			},
-			Port:           uint32(l.Port),
-			Hostname:       toHostname(l.Hostname),
-			TLS:            toTLS(l.TLS, input.ReferenceGrants, input.Gateway.GetNamespace()),
-			Routes:         httpRoutes,
-			Infrastructure: infra,
-			Service:        toServiceModel(input.GatewayClassConfig),
+			Port:                  uint32(l.Port),
+			Hostname:              toHostname(l.Hostname),
+			TLS:                   toTLS(l.TLS, input.ReferenceGrants, input.Gateway.GetNamespace()),
+			FrontendTLSValidation: toFrontendTLSValidation(input.Gateway.Spec.TLS, uint32(l.Port), input.ReferenceGrants, input.Gateway.GetNamespace()),
+			Routes:                httpRoutes,
+			Infrastructure:        infra,
+			Service:               toServiceModel(input.GatewayClassConfig),
 		})
 
 		resTLSPassthrough = append(resTLSPassthrough, model.TLSPassthroughListener{
@@ -909,6 +910,64 @@ func toTLS(tls *gatewayv1.ListenerTLSConfig, grants []gatewayv1beta1.ReferenceGr
 		})
 	}
 	return res
+}
+
+// toFrontendTLSValidation converts Gateway API frontend TLS validation config to model.
+// It checks for per-port override first, then falls back to default config.
+func toFrontendTLSValidation(gwTLS *gatewayv1.GatewayTLSConfig, listenerPort uint32, grants []gatewayv1beta1.ReferenceGrant, defaultNamespace string) *model.FrontendTLSValidation {
+	if gwTLS == nil || gwTLS.Frontend == nil {
+		return nil
+	}
+
+	frontend := gwTLS.Frontend
+
+	// Check for per-port override
+	var tlsConfig *gatewayv1.TLSConfig
+	for _, perPort := range frontend.PerPort {
+		if uint32(perPort.Port) == listenerPort {
+			tlsConfig = &perPort.TLS
+			break
+		}
+	}
+
+	// Fall back to default if no per-port match
+	if tlsConfig == nil {
+		tlsConfig = &frontend.Default
+	}
+
+	if tlsConfig.Validation == nil {
+		return nil
+	}
+
+	caCertRefs := make([]model.TLSSecret, 0, len(tlsConfig.Validation.CACertificateRefs))
+	for _, ref := range tlsConfig.Validation.CACertificateRefs {
+		if !helpers.IsConfigMap(ref) {
+			// For Core support, only ConfigMap references are supported
+			continue
+		}
+		if !helpers.IsObjectReferenceAllowed(defaultNamespace, ref, gatewayv1.SchemeGroupVersion.WithKind("Gateway"), grants) {
+			// Not allowed by ReferenceGrant, skip
+			continue
+		}
+		caCertRefs = append(caCertRefs, model.TLSSecret{
+			Name:      string(ref.Name),
+			Namespace: helpers.NamespaceDerefOr(ref.Namespace, defaultNamespace),
+		})
+	}
+
+	if len(caCertRefs) == 0 {
+		return nil
+	}
+
+	mode := string(gatewayv1.AllowValidOnly) // default
+	if tlsConfig.Validation.Mode != "" {
+		mode = string(tlsConfig.Validation.Mode)
+	}
+
+	return &model.FrontendTLSValidation{
+		CACertificateRefs: caCertRefs,
+		Mode:              mode,
+	}
 }
 
 func toHTTPHeaders(headers []gatewayv1.HTTPHeader) []model.Header {

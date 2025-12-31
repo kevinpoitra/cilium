@@ -622,6 +622,67 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 			}
 		}
 
+		// Validate CA ConfigMap refs for client certificate validation
+		if gw.Spec.TLS != nil && gw.Spec.TLS.Frontend != nil && isValid {
+			// Determine which TLS config applies to this listener (per-port or default)
+			var tlsConfig *gatewayv1.TLSConfig
+			for _, perPort := range gw.Spec.TLS.Frontend.PerPort {
+				if perPort.Port == l.Port {
+					tlsConfig = &perPort.TLS
+					break
+				}
+			}
+			if tlsConfig == nil {
+				tlsConfig = &gw.Spec.TLS.Frontend.Default
+			}
+
+			if tlsConfig.Validation != nil {
+				for _, caRef := range tlsConfig.Validation.CACertificateRefs {
+					if !helpers.IsConfigMap(caRef) {
+						conds = merge(conds, metav1.Condition{
+							Type:               string(gatewayv1.ListenerConditionResolvedRefs),
+							Status:             metav1.ConditionFalse,
+							Reason:             string(gatewayv1.ListenerReasonInvalidCertificateRef),
+							Message:            "Invalid CACertificateRef, must be a ConfigMap",
+							LastTransitionTime: metav1.Now(),
+						})
+						invalidMessages = append(invalidMessages, "Invalid CACertificateRef, must be a ConfigMap.")
+						isValid = false
+						break
+					}
+
+					if !helpers.IsObjectReferenceAllowed(gw.Namespace, caRef, gatewayv1.SchemeGroupVersion.WithKind("Gateway"), grants.Items) {
+						conds = merge(conds, metav1.Condition{
+							Type:               string(gatewayv1.ListenerConditionResolvedRefs),
+							Status:             metav1.ConditionFalse,
+							Reason:             string(gatewayv1.ListenerReasonRefNotPermitted),
+							Message:            "CACertificateRef is not permitted",
+							LastTransitionTime: metav1.Now(),
+						})
+						invalidMessages = append(invalidMessages, "Invalid CACertificateRef, not permitted.")
+						isValid = false
+						break
+					}
+
+					if err := validateCAConfigMap(ctx, r.Client, helpers.NamespaceDerefOr(caRef.Namespace, gw.GetNamespace()), string(caRef.Name)); err != nil {
+						r.logger.InfoContext(ctx, "Found an invalid CA ConfigMap",
+							logfields.Error, err.Error(),
+							logfields.Resource, client.ObjectKeyFromObject(gw).String())
+						conds = merge(conds, metav1.Condition{
+							Type:               string(gatewayv1.ListenerConditionResolvedRefs),
+							Status:             metav1.ConditionFalse,
+							Reason:             string(gatewayv1.ListenerReasonInvalidCertificateRef),
+							Message:            "Invalid CACertificateRef",
+							LastTransitionTime: metav1.Now(),
+						})
+						invalidMessages = append(invalidMessages, "Invalid CACertificateRef, "+err.Error())
+						isValid = false
+						break
+					}
+				}
+			}
+		}
+
 		if !isValid {
 			conds = merge(conds,
 				gatewayListenerAcceptedCondition(gw, false, "Listener not valid. "+strings.Join(invalidMessages, " ")),
@@ -698,6 +759,28 @@ func validateTLSSecret(ctx context.Context, c client.Client, namespace, name str
 
 	if !isValidPemFormat(secret.Data[corev1.TLSPrivateKeyKey]) {
 		return fmt.Errorf("PEM format error in TLS Key")
+	}
+	return nil
+}
+
+// validateCAConfigMap validates that a ConfigMap contains a valid CA certificate.
+// The ConfigMap must have a "ca.crt" key with PEM-formatted certificate data.
+func validateCAConfigMap(ctx context.Context, c client.Client, namespace, name string) error {
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(ctx, client.ObjectKey{
+		Namespace: namespace,
+		Name:      name,
+	}, cm); err != nil {
+		return err
+	}
+
+	caCert, ok := cm.Data["ca.crt"]
+	if !ok {
+		return fmt.Errorf("ConfigMap missing required 'ca.crt' key")
+	}
+
+	if !isValidPemFormat([]byte(caCert)) {
+		return fmt.Errorf("PEM format error in CA Certificate")
 	}
 	return nil
 }

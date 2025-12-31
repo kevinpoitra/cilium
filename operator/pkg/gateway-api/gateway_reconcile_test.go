@@ -507,6 +507,114 @@ hEKCKf/N3gE1oMrTxVzUDQ==
 	}
 }
 
+func Test_validateCAConfigMap(t *testing.T) {
+	// Test CA certificate (self-signed, for testing only)
+	validCACert := `-----BEGIN CERTIFICATE-----
+MIIBkTCB+wIJAKHBfpegPjMCMA0GCSqGSIb3DQEBCwUAMBExDzANBgNVBAMMBnRl
+c3RjYTAeFw0yNDAxMDEwMDAwMDBaFw0yNTAxMDEwMDAwMDBaMBExDzANBgNVBAMM
+BnRlc3RjYTBcMA0GCSqGSIb3DQEBAQUAA0sAMEgCQQC7o96FCPuNuwMCm1jJl1Qn
+qSJyOjLqC5FPvN7uPiH7Wy4LgJFSTgBd5+pC9sCfNJnWk6ADpnHXryYsOGvpP3fX
+AgMBAAGjUzBRMB0GA1UdDgQWBBTsynnWRwNPaCPlFVS1RBvYjxqzGTAfBgNVHSME
+GDAWgBTsynnWRwNPaCPlFVS1RBvYjxqzGTAPBgNVHRMBAf8EBTADAQH/MA0GCSqG
+SIb3DQEBCwUAA0EAjZLvVu2lSICfmIC0bQnMvh8foNKD7dYdlGPEbU9hIKt2Wk+E
+IbLbrHT/mqMv0CA2qZSEuB3+pN7SYwJmONSLJQ==
+-----END CERTIFICATE-----
+`
+
+	tests := []struct {
+		name      string
+		configMap *corev1.ConfigMap
+		wantErr   bool
+		errMsg    string
+	}{
+		{
+			name: "valid CA ConfigMap",
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "valid-ca",
+					Namespace: "default",
+				},
+				Data: map[string]string{
+					"ca.crt": validCACert,
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "ConfigMap missing ca.crt key",
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "missing-key",
+					Namespace: "default",
+				},
+				Data: map[string]string{
+					"other-key": validCACert,
+				},
+			},
+			wantErr: true,
+			errMsg:  "ConfigMap missing required 'ca.crt' key",
+		},
+		{
+			name: "ConfigMap with invalid PEM",
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "invalid-pem",
+					Namespace: "default",
+				},
+				Data: map[string]string{
+					"ca.crt": "not a valid PEM",
+				},
+			},
+			wantErr: true,
+			errMsg:  "PEM format error in CA Certificate",
+		},
+		{
+			name: "ConfigMap with empty ca.crt",
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "empty-cert",
+					Namespace: "default",
+				},
+				Data: map[string]string{
+					"ca.crt": "",
+				},
+			},
+			wantErr: true,
+			errMsg:  "PEM format error in CA Certificate",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().
+				WithScheme(testScheme()).
+				WithObjects(tt.configMap).
+				Build()
+
+			err := validateCAConfigMap(t.Context(), c, tt.configMap.Namespace, tt.configMap.Name)
+
+			if tt.wantErr {
+				require.Error(t, err)
+				if tt.errMsg != "" {
+					require.Contains(t, err.Error(), tt.errMsg)
+				}
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+
+	// Test non-existent ConfigMap
+	t.Run("ConfigMap not found", func(t *testing.T) {
+		c := fake.NewClientBuilder().
+			WithScheme(testScheme()).
+			Build()
+
+		err := validateCAConfigMap(t.Context(), c, "default", "non-existent")
+		require.Error(t, err)
+	})
+}
+
 func Test_sectionNameMatched(t *testing.T) {
 	httpListener := &gatewayv1.Listener{
 		Name:     "http",

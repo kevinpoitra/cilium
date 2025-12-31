@@ -264,6 +264,66 @@ func TestIsGammaServiceEqual(t *testing.T) {
 	}
 }
 
+func TestIsConfigMap(t *testing.T) {
+	tests := []struct {
+		name string
+		ref  gatewayv1.ObjectReference
+		want bool
+	}{
+		{
+			name: "ConfigMap with empty group",
+			ref: gatewayv1.ObjectReference{
+				Kind:  "ConfigMap",
+				Group: "",
+				Name:  "my-configmap",
+			},
+			want: true,
+		},
+		{
+			name: "ConfigMap with core group is not allowed",
+			ref: gatewayv1.ObjectReference{
+				Kind:  "ConfigMap",
+				Group: "core",
+				Name:  "my-configmap",
+			},
+			want: false,
+		},
+		{
+			name: "Secret is not a ConfigMap",
+			ref: gatewayv1.ObjectReference{
+				Kind:  "Secret",
+				Group: "",
+				Name:  "my-secret",
+			},
+			want: false,
+		},
+		{
+			name: "ConfigMap with wrong group",
+			ref: gatewayv1.ObjectReference{
+				Kind:  "ConfigMap",
+				Group: "custom.io",
+				Name:  "my-configmap",
+			},
+			want: false,
+		},
+		{
+			name: "Empty kind",
+			ref: gatewayv1.ObjectReference{
+				Kind:  "",
+				Group: "",
+				Name:  "my-resource",
+			},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := IsConfigMap(tt.ref)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestGetConcreteObject(t *testing.T) {
 	tests := []struct {
 		name string

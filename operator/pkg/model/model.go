@@ -66,6 +66,9 @@ type HTTPListener struct {
 	Hostname string `json:"hostname,omitempty"`
 	// TLS Certificate information. If omitted, then the listener is a cleartext HTTP listener.
 	TLS []TLSSecret `json:"tls,omitempty"`
+	// FrontendTLSValidation holds client certificate validation configuration.
+	// When set, the listener will validate client certificates using the specified CA.
+	FrontendTLSValidation *FrontendTLSValidation `json:"frontend_tls_validation,omitempty"`
 	// Routes associated with HTTP traffic to the service.
 	// An empty list means that traffic will not be routed.
 	Routes []HTTPRoute `json:"routes,omitempty"`
@@ -206,6 +209,16 @@ type FullyQualifiedResource struct {
 type TLSSecret struct {
 	Name      string `json:"name,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
+}
+
+// FrontendTLSValidation holds configuration for validating client certificates.
+type FrontendTLSValidation struct {
+	// CACertificateRefs is a list of references to ConfigMaps or Secrets containing CA certificates
+	// used to validate client certificates.
+	CACertificateRefs []TLSSecret `json:"ca_certificate_refs,omitempty"`
+	// Mode indicates whether client certificates are required.
+	// "AllowValidOnly" requires valid client certs, "AllowInsecureFallback" makes them optional.
+	Mode string `json:"mode,omitempty"`
 }
 
 // DirectResponse holds configuration for a direct response.
@@ -569,4 +582,15 @@ func (m *Model) TLSSecretsToHostnames() map[TLSSecret][]string {
 		}
 	}
 	return res
+}
+
+// GetFrontendTLSValidation returns the FrontendTLSValidation config if any HTTP listener has it configured.
+// Since frontendValidation is configured at the Gateway level, all listeners share the same config.
+func (m *Model) GetFrontendTLSValidation() *FrontendTLSValidation {
+	for _, h := range m.HTTP {
+		if h.FrontendTLSValidation != nil {
+			return h.FrontendTLSValidation
+		}
+	}
+	return nil
 }

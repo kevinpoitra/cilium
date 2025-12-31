@@ -19,6 +19,7 @@ const (
 	kindService       = "Service"
 	kindServiceImport = "ServiceImport"
 	kindSecret        = "Secret"
+	kindConfigMap     = "ConfigMap"
 
 	GatewayClassKind      string = "gatewayclasses"
 	GatewayKind           string = "gateways"
@@ -84,6 +85,11 @@ func IsServiceImport(be gatewayv1.BackendObjectReference) bool {
 
 func IsSecret(secret gatewayv1.SecretObjectReference) bool {
 	return (secret.Kind == nil || *secret.Kind == kindSecret) && (secret.Group == nil || *secret.Group == corev1.GroupName)
+}
+
+// IsConfigMap returns true if the object reference is a ConfigMap.
+func IsConfigMap(ref gatewayv1.ObjectReference) bool {
+	return ref.Kind == kindConfigMap && (ref.Group == corev1.GroupName || ref.Group == "")
 }
 
 // getConcreteObject returns an instance of a concrete object type based on the
